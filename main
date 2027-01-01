@@ -1,0 +1,264 @@
+#include <xc.h>
+#include <stdio.h>
+
+#define _XTAL_FREQ 20000000UL
+
+// Configuration bits
+#pragma config OSC = HS
+#pragma config WDT = OFF
+#pragma config LVP = OFF
+#pragma config PBADEN = OFF
+#pragma config MCLRE = ON
+#pragma config XINST = OFF
+
+// LCD connections
+#define RS LATDbits.LATD0
+#define EN LATDbits.LATD2
+
+// Relay connection
+#define CHARGER LATBbits.LATB0
+
+// Both LEDs connected to RC0
+#define LED LATCbits.LATC0
+
+// Battery charging thresholds
+#define CHARGE_START 12200UL
+#define CHARGE_STOP  14400UL
+
+
+// ADC Read Function
+unsigned int ADC_Read(unsigned char channel)
+{
+    ADCON0 = (channel << 2) | 0x01;
+
+    __delay_us(50);
+
+    ADCON0bits.GO = 1;
+
+    while(ADCON0bits.GO);
+
+    return ((unsigned int)ADRESH << 8) | ADRESL;
+}
+
+
+// ADC Average Function
+unsigned int ADC_Average(unsigned char channel)
+{
+    unsigned long sum = 0;
+    unsigned char i;
+
+    for(i = 0; i < 16; i++)
+    {
+        sum += ADC_Read(channel);
+        __delay_ms(2);
+    }
+
+    return sum / 16;
+}
+
+
+// LCD Enable
+void LCD_Enable(void)
+{
+    EN = 1;
+    __delay_us(100);
+
+    EN = 0;
+    __delay_us(100);
+}
+
+
+// LCD Command
+void LCD_Command(unsigned char cmd)
+{
+    RS = 0;
+
+    LATD = (LATD & 0x0F) | (cmd & 0xF0);
+    LCD_Enable();
+
+    LATD = (LATD & 0x0F) | ((cmd << 4) & 0xF0);
+    LCD_Enable();
+
+    __delay_ms(2);
+}
+
+
+// LCD Data
+void LCD_Data(unsigned char data)
+{
+    RS = 1;
+
+    LATD = (LATD & 0x0F) | (data & 0xF0);
+    LCD_Enable();
+
+    LATD = (LATD & 0x0F) | ((data << 4) & 0xF0);
+    LCD_Enable();
+}
+
+
+// LCD String
+void LCD_String(const char *str)
+{
+    while(*str)
+    {
+        LCD_Data(*str++);
+    }
+}
+
+
+// LCD Initialization
+void LCD_Init(void)
+{
+    __delay_ms(20);
+
+    RS = 0;
+    EN = 0;
+
+    LATD = (LATD & 0x0F) | 0x30;
+    LCD_Enable();
+
+    __delay_ms(5);
+
+    LCD_Enable();
+    __delay_ms(1);
+
+    LCD_Enable();
+
+    LATD = (LATD & 0x0F) | 0x20;
+    LCD_Enable();
+
+    LCD_Command(0x28);
+    LCD_Command(0x0C);
+    LCD_Command(0x06);
+    LCD_Command(0x01);
+
+    __delay_ms(2);
+}
+
+
+// LED Initialization
+void LED_Init(void)
+{
+    TRISCbits.TRISC0 = 0;
+
+    // Initially LED OFF
+    LED = 0;
+}
+
+
+// LED ON
+void LED_ON(void)
+{
+    LED = 1;
+}
+
+
+// LED OFF
+void LED_OFF(void)
+{
+    LED = 0;
+}
+
+
+// Main Program
+void main(void)
+{
+    unsigned int adc_voltage;
+    unsigned int adc_temp;
+
+    unsigned long battery_mv;
+    unsigned long temp_mv;
+
+    unsigned int temperature;
+
+    unsigned char charger_status = 0;
+
+    char line[21];
+
+    // Port Configuration
+    TRISA = 0xFF;
+    TRISD = 0x00;
+    TRISBbits.TRISB0 = 0;
+
+    LATD = 0x00;
+    CHARGER = 0;
+
+    // LED Initialization
+    LED_Init();
+
+    // ADC Configuration
+    ADCON1 = 0x0A;
+    ADCON2 = 0xAE;
+
+    // LCD Initialization
+    LCD_Init();
+
+    while(1)
+    {
+        // Read battery voltage AN3
+        adc_voltage = ADC_Average(3);
+
+        // Read temperature AN2
+        adc_temp = ADC_Average(2);
+
+        // Battery voltage calculation
+        battery_mv = ((unsigned long)adc_voltage *
+                      5000UL * 43UL) / (1023UL * 10UL);
+
+        // LM35 temperature calculation
+        temp_mv = ((unsigned long)adc_temp *
+                   5000UL) / 1023UL;
+
+        temperature = temp_mv / 10UL;
+
+        // Charging control with hysteresis
+        if(battery_mv < CHARGE_START)
+        {
+            charger_status = 1;
+        }
+        else if(battery_mv >= CHARGE_STOP)
+        {
+            charger_status = 0;
+        }
+
+        // Relay control
+        CHARGER = charger_status;
+
+        // LCD First Row
+        LCD_Command(0x80);
+
+        sprintf(line, "V:%2lu.%01luV T:%uC",
+                battery_mv / 1000UL,
+                (battery_mv % 1000UL) / 100UL,
+                temperature);
+
+        LCD_String(line);
+        LCD_String("   ");
+
+        // LCD Second Row
+        LCD_Command(0xC0);
+
+        if(charger_status == 1)
+        {
+            LCD_String("STATUS:CHARGING");
+
+            // Both LEDs ON
+            LED = 1;
+        __delay_ms(500);
+
+        LED = 0;
+        __delay_ms(500);
+        }
+        else
+        {
+            LCD_String("STATUS:STOP");
+
+            // Both LEDs OFF
+            LED_OFF();
+        }
+
+        LCD_String("   ");
+
+        __delay_ms(500);
+    }
+}
